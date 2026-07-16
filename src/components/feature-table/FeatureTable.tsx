@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import DataTable from 'datatables.net-react';
 import DT from 'datatables.net-dt';
 import DTResponsive from 'datatables.net-responsive-dt';
 import 'datatables.net-dt/css/dataTables.dataTables.min.css';
 import type { Feature } from '../../types';
 import FeatureDetails from './FeatureDetails';
+import FeatureFilters from './FeatureFilters';
 
 // eslint-disable-next-line react-hooks/rules-of-hooks
 DataTable.use(DT);
@@ -24,14 +25,21 @@ interface TableRow {
     strandSymbol: string;
     preview: string;
     rawFeature: Feature;
+    isActive: boolean;
 }
 
 export default function FeatureTable({ features, fileId, locusName }: Props) {
+    const [filteredFeatures, setFilteredFeatures] = useState<Feature[]>(features);
     const [selectedId, setSelectedId] = useState<number | null>(null);
     const [selectedFeatureIds, setSelectedFeatureIds] = useState<number[]>([]);
     const [downloadFormat, setDownloadFormat] = useState<'zip' | 'targz'>('zip');
     const [downloadLoading, setDownloadLoading] = useState(false);
     const [downloadError, setDownloadError] = useState<string | null>(null);
+
+    // Update filteredFeatures if features prop changes (e.g. new file uploaded)
+    useEffect(() => {
+        setFilteredFeatures(features);
+    }, [features]);
 
     useEffect(() => {
         // DataTables manipulates DOM outside React; keep checkbox visuals in sync with state.
@@ -39,38 +47,39 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             const id = parseInt(checkbox.getAttribute('data-id') || '-1', 10);
             checkbox.checked = id >= 0 && selectedFeatureIds.includes(id);
         });
-    }, [selectedFeatureIds]);
-
-    if (!features || features.length === 0) {
-        return <div className="p-4 bg-yellow-50 text-yellow-700 rounded border border-yellow-200">No features found.</div>;
-    }
+    }, [selectedFeatureIds, filteredFeatures]);
 
     // Format the data for DataTables
-    const tableData: TableRow[] = features.map((feat, idx) => {
-        let isComplement = false;
-        const locStrs = (feat.location || []).map(loc => {
-            if (String(loc.strand_type).toLowerCase() === "complementary") isComplement = true;
-            return `${loc.start || '?'}..${loc.end || '?'}`;
+    const tableData: TableRow[] = useMemo(() => {
+        return filteredFeatures.map((feat) => {
+            let isComplement = false;
+            const locStrs = (feat.location || []).map(loc => {
+                if (String(loc.strand_type).toLowerCase() === "complementary") isComplement = true;
+                return `${loc.start || '?'}..${loc.end || '?'}`;
+            });
+            let locStr = locStrs.join(', ');
+            if (feat.location && feat.location.length > 1) locStr = `join(${locStr})`;
+
+            const strandSymbol = isComplement ? "(-)" : "(+)";
+            const translation = (feat.qualifiers || []).find(q => q.key === "translation")?.value;
+            const otherQuals = (feat.qualifiers || []).filter(q => q.key !== "translation");
+
+            const originalIndex = features.indexOf(feat);
+
+            return {
+                id: originalIndex,
+                key: feat.key,
+                locStr: locStr,
+                strandSymbol: strandSymbol,
+                preview: translation ? "Contains Translation" : otherQuals.slice(0, 2).map(q => q.key).join(", ") + "...",
+                rawFeature: feat,
+                isActive: selectedId === originalIndex
+            };
         });
-        let locStr = locStrs.join(', ');
-        if (feat.location && feat.location.length > 1) locStr = `join(${locStr})`;
-
-        const strandSymbol = isComplement ? "(-)" : "(+)";
-        const translation = (feat.qualifiers || []).find(q => q.key === "translation")?.value;
-        const otherQuals = (feat.qualifiers || []).filter(q => q.key !== "translation");
-
-        return {
-            id: idx, // The exact index of the feature in the array
-            key: feat.key,
-            locStr: locStr,
-            strandSymbol: strandSymbol,
-            preview: translation ? "Contains Translation" : otherQuals.slice(0, 2).map(q => q.key).join(", ") + "...",
-            rawFeature: feat,
-        };
-    });
+    }, [filteredFeatures, features, selectedId]);
 
     // DataTables Columns
-    const columns = [
+    const columns = useMemo(() => [
         {
             data: 'id',
             title: 'Select',
@@ -99,11 +108,24 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             title: 'Action',
             className: 'text-center',
             orderable: false,
-            render: function (data: number) {
-                return `<button class="dt-view-btn text-blue-600 hover:bg-blue-50 px-3 py-1 rounded font-medium border border-blue-200" data-id="${data}">View Details</button>`;
+            render: function (data: number, type: any, row: TableRow) {
+                const active = row.isActive;
+                // Use style attribute to ensure background and color are applied regardless of DataTable overrides
+                const style = active 
+                    ? "background-color: #2563eb !important; color: white !important;" 
+                    : "";
+                const btnClass = active 
+                    ? "dt-view-btn bg-blue-600 text-white px-3 py-1 rounded font-medium border border-blue-600 shadow-sm"
+                    : "dt-view-btn text-blue-600 hover:bg-blue-50 px-3 py-1 rounded font-medium border border-blue-200";
+                
+                return `<button class="${btnClass}" style="${style}" data-id="${data}">${active ? 'View Details' : 'View Details'}</button>`;
             }
         }
-    ];
+    ], [selectedFeatureIds]); // removed selectedId from here as it's now tracked via tableData change
+
+    const handleFiltersChange = useCallback((nextFiltered: Feature[]) => {
+        setFilteredFeatures(nextFiltered);
+    }, []);
 
     // Catch clicks inside the DataTables DOM
     const handleTableClick = (e: React.MouseEvent) => {
@@ -115,13 +137,11 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             const id = parseInt(selectCheckbox.getAttribute('data-id') || '-1', 10);
             if (id >= 0) {
                 const alreadySelected = selectedFeatureIds.includes(id);
-                const nextSelected = !alreadySelected;
                 setSelectedFeatureIds(
                     alreadySelected
                         ? selectedFeatureIds.filter(item => item !== id)
                         : [...selectedFeatureIds, id]
                 );
-                selectCheckbox.checked = nextSelected;
             }
             return;
         }
@@ -187,11 +207,24 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
         });
     };
 
-    const selectedFeatureData = selectedId !== null ? tableData[selectedId] : null;
+    const selectedFeatureData = selectedId !== null ? tableData.find(row => row.id === selectedId) : null;
+
+    if (!features || features.length === 0) {
+        return <div className="p-4 bg-yellow-50 text-yellow-700 rounded border border-yellow-200">No features found.</div>;
+    }
 
     return (
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-            <div className="bg-gray-800 text-white p-4 text-lg font-bold">📊 Features Table</div>
+            <div className="bg-gray-800 text-white p-4 text-lg font-bold flex justify-between items-center">
+                <span>📊 Features Table</span>
+                <span className="text-sm font-normal bg-gray-700 px-3 py-1 rounded-full">
+                    {filteredFeatures.length} / {features.length} shown
+                </span>
+            </div>
+
+            <div className="p-4 bg-gray-50 border-b border-gray-200">
+                <FeatureFilters features={features} onFiltersChange={handleFiltersChange} />
+            </div>
 
             <div className="p-4" onClick={handleTableClick}>
                 <DataTable
@@ -202,7 +235,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                         pageLength: 10,
                         responsive: true,
                         deferRender: true,
-                        language: { search: "Filter Features:" }
+                        language: { search: "Quick Search Table:" }
                     }}
                 />
             </div>

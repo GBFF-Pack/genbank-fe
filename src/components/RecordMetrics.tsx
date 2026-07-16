@@ -12,6 +12,15 @@ export default function RecordMetrics({ header }: Props) {
         <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
             <h2 className="text-xl font-bold mb-4 border-b pb-2">📌 Record Information</h2>
 
+            {header.description && (
+                <div className="mb-6 p-4 bg-blue-50 border-l-4 border-blue-500 rounded-r shadow-sm">
+                    <div className="text-xs font-bold text-blue-600 uppercase tracking-wider mb-1">Definition</div>
+                    <div className="text-gray-800 text-lg font-medium leading-relaxed">
+                        {header.description}
+                    </div>
+                </div>
+            )}
+
             <div className="grid grid-cols-4 gap-4 mb-6">
                 <div className="p-4 bg-gray-50 rounded border">
                     <div className="text-sm text-gray-500">Locus</div>
