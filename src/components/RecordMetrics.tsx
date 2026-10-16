@@ -1,4 +1,5 @@
 import {type Header } from '../types';
+import RecordDetails from './record-details/RecordDetails';
 
 interface Props {
     header: Header;
@@ -51,6 +52,8 @@ export default function RecordMetrics({ header }: Props) {
                     <p><strong>Taxonomy:</strong> {source.organism_taxonomy?.join("; ")}</p>
                 </div>
             </div>
+
+            <RecordDetails header={header} />
         </div>
     );
 }

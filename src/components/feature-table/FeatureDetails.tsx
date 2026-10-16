@@ -15,6 +15,7 @@ export default function FeatureDetails({ feature, featureIndex, locStr, strandSy
     // Safely fallback to empty arrays in case qualifiers are missing
     const translation = (feature.qualifiers || []).find(q => q.key === "translation")?.value;
     const otherQuals = (feature.qualifiers || []).filter(q => q.key !== "translation");
+    const otherQuals = (feature.qualifiers || []).filter(q => q.key !== "translation");
 
     return (
         <div className="bg-gray-50 border-t-2 border-blue-500 p-6 m-4 rounded-lg shadow-inner">

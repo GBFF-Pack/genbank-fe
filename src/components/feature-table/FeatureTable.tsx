@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { API_BASE } from '../../utils/api';
 import DataTable from 'datatables.net-react';
 import DT from 'datatables.net-dt';
 import DTResponsive from 'datatables.net-responsive-dt';
@@ -6,6 +7,7 @@ import 'datatables.net-dt/css/dataTables.dataTables.min.css';
 import type { Feature } from '../../types';
 import FeatureDetails from './FeatureDetails';
 import FeatureFilters from './FeatureFilters';
+import { getStrandKind, STRAND_SYMBOL, STRAND_COLOR_CLASS, type StrandKind } from '../../utils/strand';
 
 // eslint-disable-next-line react-hooks/rules-of-hooks
 DataTable.use(DT);
@@ -23,6 +25,7 @@ interface TableRow {
     key: string;
     locStr: string;
     strandSymbol: string;
+    strandKind: StrandKind;
     preview: string;
     rawFeature: Feature;
     isActive: boolean;
@@ -32,14 +35,13 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
     const [filteredFeatures, setFilteredFeatures] = useState<Feature[]>(features);
     const [selectedId, setSelectedId] = useState<number | null>(null);
     const [selectedFeatureIds, setSelectedFeatureIds] = useState<number[]>([]);
-    const [downloadFormat, setDownloadFormat] = useState<'zip' | 'targz'>('zip');
+    const [downloadFormat, setDownloadFormat] = useState<'zip' | 'targz' | 'fasta'>('zip');
     const [downloadLoading, setDownloadLoading] = useState(false);
     const [downloadError, setDownloadError] = useState<string | null>(null);
 
-    // Update filteredFeatures if features prop changes (e.g. new file uploaded)
-    useEffect(() => {
-        setFilteredFeatures(features);
-    }, [features]);
+    // No reset-on-new-file effect needed: the parent gives this component a
+    // `key` per loaded file, so a new upload remounts it with fresh state
+    // (filters, open details card and selection all start over).
 
     useEffect(() => {
         // DataTables manipulates DOM outside React; keep checkbox visuals in sync with state.
@@ -52,15 +54,12 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
     // Format the data for DataTables
     const tableData: TableRow[] = useMemo(() => {
         return filteredFeatures.map((feat) => {
-            let isComplement = false;
-            const locStrs = (feat.location || []).map(loc => {
-                if (String(loc.strand_type).toLowerCase() === "complementary") isComplement = true;
-                return `${loc.start || '?'}..${loc.end || '?'}`;
-            });
+            const locStrs = (feat.location || []).map(loc => `${loc.start || '?'}..${loc.end || '?'}`);
             let locStr = locStrs.join(', ');
             if (feat.location && feat.location.length > 1) locStr = `join(${locStr})`;
 
-            const strandSymbol = isComplement ? "(-)" : "(+)";
+            const strandKind = getStrandKind(feat);
+            const strandSymbol = `(${STRAND_SYMBOL[strandKind]})`;
             const translation = (feat.qualifiers || []).find(q => q.key === "translation")?.value;
             const otherQuals = (feat.qualifiers || []).filter(q => q.key !== "translation");
 
@@ -71,6 +70,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                 key: feat.key,
                 locStr: locStr,
                 strandSymbol: strandSymbol,
+                strandKind: strandKind,
                 preview: translation ? "Contains Translation" : otherQuals.slice(0, 2).map(q => q.key).join(", ") + "...",
                 rawFeature: feat,
                 isActive: selectedId === originalIndex
@@ -97,9 +97,9 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             data: 'strandSymbol',
             title: 'Strand',
             className: 'text-center',
-            render: function (data: string) {
-                const color = data === '(-)' ? 'bg-red-500' : 'bg-green-500';
-                return `<span class="${color} text-white px-2 py-1 rounded text-xs font-bold">${data}</span>`;
+            render: function (data: string, _type: unknown, row: TableRow) {
+                const color = STRAND_COLOR_CLASS[row.strandKind];
+                return `<span class="${color} text-white px-2 py-1 rounded text-xs font-bold inline-flex items-center gap-1.5">${data}</span>`;
             }
         },
         { data: 'preview', title: 'Details', className: 'text-gray-500 text-sm truncate max-w-xs' },
@@ -108,7 +108,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             title: 'Action',
             className: 'text-center',
             orderable: false,
-            render: function (data: number, type: any, row: TableRow) {
+            render: function (data: number, _type: unknown, row: TableRow) {
                 const active = row.isActive;
                 // Use style attribute to ensure background and color are applied regardless of DataTable overrides
                 const style = active 
@@ -125,6 +125,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
 
     const handleFiltersChange = useCallback((nextFiltered: Feature[]) => {
         setFilteredFeatures(nextFiltered);
+        setSelectedId(null);
     }, []);
 
     // Catch clicks inside the DataTables DOM
@@ -159,7 +160,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
         setDownloadError(null);
 
         try {
-            const res = await fetch('http://localhost:8000/api/extract-multiple', {
+            const res = await fetch(`${API_BASE}/api/extract-multiple`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -180,7 +181,8 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             const blob = await res.blob();
             const disposition = res.headers.get('Content-Disposition') || '';
             const filenameMatch = disposition.match(/filename="?([^"]+)"?/);
-            const fallbackName = `${locusName || 'record'}_features.${downloadFormat === 'zip' ? 'zip' : 'tar.gz'}`;
+            const extensionByFormat = { zip: 'zip', targz: 'tar.gz', fasta: 'fasta' } as const;
+            const fallbackName = `${locusName || 'record'}_features.${extensionByFormat[downloadFormat]}`;
             const fileName = filenameMatch?.[1] || fallbackName;
 
             const url = window.URL.createObjectURL(blob);
@@ -205,6 +207,18 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
         document.querySelectorAll<HTMLInputElement>('.dt-select-feature').forEach((checkbox) => {
             checkbox.checked = false;
         });
+    };
+
+    // Selects every row currently shown by the table -- i.e. respects
+    // whatever FeatureFilters has applied, not the full unfiltered feature
+    // list. Acts as a toggle: if everything filtered is already selected,
+    // it clears the selection instead.
+    const filteredIds = tableData.map(row => row.id);
+    const allFilteredSelected = filteredIds.length > 0 && filteredIds.every(id => selectedFeatureIds.includes(id));
+
+    const handleToggleSelectAll = () => {
+        setSelectedFeatureIds(allFilteredSelected ? [] : filteredIds);
+        setDownloadError(null);
     };
 
     const selectedFeatureData = selectedId !== null ? tableData.find(row => row.id === selectedId) : null;
@@ -242,6 +256,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
 
             {selectedFeatureData && (
                 <FeatureDetails
+                    key={selectedFeatureData.id}
                     feature={selectedFeatureData.rawFeature}
                     featureIndex={selectedFeatureData.id}
                     locStr={selectedFeatureData.locStr}
@@ -254,16 +269,25 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
 
             <div className="border-t border-gray-200 px-4 py-4 bg-gray-50">
                 <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <button
+                        onClick={handleToggleSelectAll}
+                        disabled={filteredIds.length === 0}
+                        title={filteredFeatures.length !== features.length ? 'Applies to the currently filtered rows' : undefined}
+                        className="bg-white hover:bg-gray-100 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed text-gray-700 border border-gray-300 px-4 py-2 rounded font-medium transition-colors"
+                    >
+                        {allFilteredSelected ? 'Deselect All' : `Select All`}
+                    </button>
                     <div className="text-sm text-gray-700 font-medium">
                         Selected: {selectedFeatureIds.length}
                     </div>
                     <select
                         value={downloadFormat}
-                        onChange={(e) => setDownloadFormat(e.target.value as 'zip' | 'targz')}
+                        onChange={(e) => setDownloadFormat(e.target.value as 'zip' | 'targz' | 'fasta')}
                         className="border rounded px-3 py-2 text-sm bg-white"
                     >
                         <option value="zip">ZIP</option>
                         <option value="targz">Tar.gz</option>
+                        <option value="fasta">Combined FASTA</option>
                     </select>
                     <button
                         onClick={handleDownloadSelected}

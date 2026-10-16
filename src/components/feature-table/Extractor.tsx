@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Download } from 'lucide-react';
+import { API_BASE } from '../../utils/api';
+import { Download, Eye, EyeOff } from 'lucide-react';
 
 interface Props {
     featureKey: string;
@@ -10,69 +11,143 @@ interface Props {
     strandSymbol: string;
 }
 
+interface ExtractResult {
+    sequence: string;
+    fasta_content: string;
+    file_name: string;
+}
+
 export default function Extractor({ featureKey, featureIndex, fileId, locusName, locStr, strandSymbol }: Props) {
     const [extractedSeq, setExtractedSeq] = useState<string | null>(null);
-    const [loading, setLoading] = useState(false);
+    const [fastaContent, setFastaContent] = useState<string | null>(null);
+    const [fileName, setFileName] = useState<string | null>(null);
+    // Whether the extracted sequence panel is currently shown. Kept separate
+    // from `extractedSeq` so hiding it doesn't throw away the already-fetched
+    // result - toggling back on again doesn't need to hit the API a second time.
+    const [sequenceVisible, setSequenceVisible] = useState(false);
+    // Tracks which action is in flight so only the clicked button shows a loading state.
+    const [loading, setLoading] = useState<'download' | 'show' | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    const handleExtract = async () => {
-        setLoading(true);
-        setError(null);
+    const downloadFasta = (content: string, name: string) => {
+        const blob = new Blob([content], { type: 'text/plain' });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    };
+
+    const fetchSequence = async (): Promise<ExtractResult> => {
         const headerName = `${locusName}_${featureKey}_${locStr}_${strandSymbol}`;
 
+        const res = await fetch(`${API_BASE}/api/extract`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                file_id: fileId,
+                feature_index: featureIndex,
+                header_name: headerName
+            })
+        });
+
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.detail || "Extraction failed");
+        }
+
+        const result: ExtractResult = await res.json();
+        setExtractedSeq(result.sequence);
+        setFastaContent(result.fasta_content);
+        setFileName(result.file_name);
+        return result;
+    };
+
+    const handleExtractAndDownload = async () => {
+        setLoading('download');
+        setError(null);
         try {
-            const res = await fetch("http://localhost:8000/api/extract", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    file_id: fileId,
-                    feature_index: featureIndex,
-                    header_name: headerName
-                })
-            });
-
-            if (!res.ok) {
-                const errData = await res.json();
-                setError(errData.detail || "Extraction failed");
-                return;
-            }
-
-            const result = await res.json();
-            setExtractedSeq(result.sequence);
-
-            // Automatic FASTA download
-            const blob = new Blob([result.fasta_content], { type: 'text/plain' });
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = result.file_name;
-            a.click();
-            window.URL.revokeObjectURL(url);
+            const result = await fetchSequence();
+            setSequenceVisible(true);
+            downloadFasta(result.fasta_content, result.file_name);
         } catch (err: unknown) {
             console.error(err);
             setError(err instanceof Error ? err.message : 'An unexpected error occurred.');
         } finally {
-            setLoading(false);
+            setLoading(null);
+        }
+    };
+
+    // Toggles the sequence panel. Fetches only the first time (or if hidden
+    // and re-shown, reuses what's already been retrieved) - no automatic
+    // FASTA download either way.
+    const handleToggleSequence = async () => {
+        if (sequenceVisible) {
+            setSequenceVisible(false);
+            return;
+        }
+
+        if (extractedSeq) {
+            setSequenceVisible(true);
+            return;
+        }
+
+        setLoading('show');
+        setError(null);
+        try {
+            await fetchSequence();
+            setSequenceVisible(true);
+        } catch (err: unknown) {
+            console.error(err);
+            setError(err instanceof Error ? err.message : 'An unexpected error occurred.');
+        } finally {
+            setLoading(null);
         }
     };
 
     return (
         <div>
-            <button
-                onClick={handleExtract}
-                disabled={loading}
-                className={`px-4 py-2 rounded flex items-center gap-2 text-white font-medium transition-colors ${loading ? 'bg-blue-400! cursor-not-allowed' : 'bg-blue-600! hover:bg-blue-700! shadow-md'}`}
-            >
-                <Download size={16} />
-                {loading ? "Extracting..." : "Extract & Download FASTA"}
-            </button>
+            <div className="flex flex-wrap gap-2">
+                <button
+                    onClick={handleToggleSequence}
+                    disabled={loading !== null}
+                    className={`px-4 py-2 rounded flex items-center gap-2 font-medium transition-colors border ${
+                        loading !== null
+                            ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                            : 'bg-white text-blue-600 border-blue-300 hover:bg-blue-50'
+                    }`}
+                >
+                    {sequenceVisible ? <EyeOff size={16} /> : <Eye size={16} />}
+                    {loading === 'show' ? "Retrieving..." : sequenceVisible ? "Hide Sequence" : "Show Sequence"}
+                </button>
+
+                <button
+                    onClick={handleExtractAndDownload}
+                    disabled={loading !== null}
+                    className={`px-4 py-2 rounded flex items-center gap-2 text-white font-medium transition-colors ${loading !== null ? 'bg-blue-400! cursor-not-allowed' : 'bg-blue-600! hover:bg-blue-700! shadow-md'}`}
+                >
+                    <Download size={16} />
+                    {loading === 'download' ? "Extracting..." : "Extract & Download FASTA"}
+                </button>
+            </div>
 
             {error && <div className="mt-3 text-red-600 text-sm bg-red-50 p-2 rounded border border-red-200">{error}</div>}
 
-            {extractedSeq && (
+            {extractedSeq && sequenceVisible && (
                 <div className="mt-4 bg-white p-4 rounded-lg font-mono text-sm break-all border border-gray-300 shadow-sm">
                     <div className="text-xs text-blue-600 font-bold mb-2 uppercase tracking-wider">Extracted Sequence:</div>
                     <div className="text-gray-800">{extractedSeq}</div>
+
+                    {fastaContent && fileName && (
+                        <button
+                            onClick={() => downloadFasta(fastaContent, fileName)}
+                            className="mt-3 px-4 py-2 rounded flex items-center gap-2 text-blue-600 font-medium border border-blue-200 hover:bg-blue-50 transition-colors"
+                        >
+                            <Download size={16} />
+                            Download FASTA
+                        </button>
+                    )}
                 </div>
             )}
         </div>

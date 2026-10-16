@@ -1,5 +1,6 @@
 import { useMemo, useState, useEffect } from 'react';
 import type { Feature } from '../../types';
+import { getStrandKind, STRAND_SYMBOL, STRAND_COLOR_CLASS, type StrandKind } from '../../utils/strand';
 
 interface FeatureFiltersProps {
     features: Feature[];
@@ -8,7 +9,7 @@ interface FeatureFiltersProps {
 
 export default function FeatureFilters({ features, onFiltersChange }: FeatureFiltersProps) {
     const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-    const [strandFilter, setStrandFilter] = useState<'all' | 'complementary' | 'non-complementary'>('all');
+    const [strandFilter, setStrandFilter] = useState<'all' | StrandKind>('all');
     const [searchTerm, setSearchTerm] = useState('');
 
     // Extract unique keys for filtering
@@ -27,17 +28,7 @@ export default function FeatureFilters({ features, onFiltersChange }: FeatureFil
             const keyMatch = selectedKeys.length === 0 || selectedKeys.includes(feat.key);
             
             // Strand Filter
-            let isComplement = false;
-            (feat.location || []).forEach(loc => {
-                if (String(loc.strand_type).toLowerCase() === "complementary") isComplement = true;
-            });
-            
-            let strandMatch = true;
-            if (strandFilter === 'complementary') {
-                strandMatch = isComplement;
-            } else if (strandFilter === 'non-complementary') {
-                strandMatch = !isComplement;
-            }
+            const strandMatch = strandFilter === 'all' || getStrandKind(feat) === strandFilter;
 
             return keyMatch && strandMatch;
         });
@@ -68,19 +59,26 @@ export default function FeatureFilters({ features, onFiltersChange }: FeatureFil
                         Strand Type
                     </label>
                     <div className="flex gap-2">
-                        {(['all', 'complementary', 'non-complementary'] as const).map((option) => (
-                            <button
-                                key={option}
-                                onClick={() => setStrandFilter(option)}
-                                className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-all ${
-                                    strandFilter === option
-                                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                                        : 'bg-white text-gray-600 border-gray-300 hover:border-blue-400 hover:text-blue-600'
-                                }`}
-                            >
-                                {option.charAt(0).toUpperCase() + option.slice(1).replace('-', ' ')}
-                            </button>
-                        ))}
+                        {(['all', 'original', 'complementary', 'mixed'] as const).map((option) => {
+                            const isActive = strandFilter === option;
+                            const activeClass = option === 'all'
+                                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                                : `${STRAND_COLOR_CLASS[option]} text-white border-transparent shadow-sm`;
+                            return (
+                                <button
+                                    key={option}
+                                    onClick={() => setStrandFilter(option)}
+                                    title={option === 'all' ? 'All' : option.charAt(0).toUpperCase() + option.slice(1)}
+                                    className={`px-3 py-1.5 text-xs font-bold rounded-md border transition-all min-w-[2.5rem] inline-flex items-center justify-center gap-1 ${
+                                        isActive
+                                            ? activeClass
+                                            : 'bg-white text-gray-600 border-gray-300 hover:border-blue-400 hover:text-blue-600'
+                                    }`}
+                                >
+                                    {option === 'all' ? 'All' : STRAND_SYMBOL[option]}
+                                </button>
+                            );
+                        })}
                     </div>
                 </div>
 

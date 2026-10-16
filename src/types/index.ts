@@ -13,6 +13,7 @@ export interface Feature {
     key: string;
     location: Location[];
     qualifiers: Qualifier[];
+    strand_type?: string;
 }
 
 export interface Locus {
@@ -26,19 +27,38 @@ export interface Locus {
 }
 
 export interface Source {
+    name?: string;
     organism?: string;
     organism_taxonomy?: string[];
+}
+
+export interface Reference {
+    number: number;
+    range: string;
+    authors: string;
+    title: string;
+    journal: string;
+    pubmed?: string | null;
+    remark?: string | null;
 }
 
 export interface Header {
     locus?: Locus;
     accession?: string[];
+    version?: string;
+    dblink?: string[] | null;
+    datasource?: string | null;
+    keywords?: string[];
     source?: Source;
     description?: string;
+    references?: Reference[];
+    comment?: string | null;
 }
 
 export interface GenbankRecord {
     header: Header;
     features: Feature[];
-    origin_seq: string;
+    // Matches the "origin" key the backend actually sends (was "origin_seq",
+    // which no field in the API response ever populated).
+    origin?: string;
 }
