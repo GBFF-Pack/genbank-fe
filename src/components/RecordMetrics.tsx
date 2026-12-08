@@ -11,7 +11,7 @@ export default function RecordMetrics({ header }: Props) {
 
     return (
         <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
-            <h2 className="text-xl font-bold mb-4 border-b pb-2">📌 Record Information</h2>
+            <h2 className="text-xl font-bold mb-4 border-b pb-2">Record Information</h2>
 
             {header.description && (
                 <div className="mb-6 p-4 bg-blue-50 border-l-4 border-blue-500 rounded-r shadow-sm">

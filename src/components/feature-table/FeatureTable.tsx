@@ -8,6 +8,7 @@ import type { Feature } from '../../types';
 import FeatureDetails from './FeatureDetails';
 import FeatureFilters from './FeatureFilters';
 import { getStrandKind, STRAND_SYMBOL, STRAND_COLOR_CLASS, type StrandKind } from '../../utils/strand';
+import { useNotify } from '../ui/notifications';
 
 // eslint-disable-next-line react-hooks/rules-of-hooks
 DataTable.use(DT);
@@ -16,9 +17,30 @@ DataTable.use(DTResponsive);
 
 interface Props {
     features: Feature[];
-    fileId: string; // Updated to use the FastAPI cache ID
+    fileId: string; // id of the parsed record in the backend cache
     locusName: string;
 }
+
+// Cell values that come from the uploaded file are inserted as plain text,
+// never as HTML, so a crafted GenBank file cannot inject markup or scripts.
+const asText = DT.render.text();
+
+// The location as written in the file. Backends from before location_string
+// existed only send the parts, so fall back to joining them.
+function locationLabel(feat: Feature): string {
+    if (feat.location_string) return feat.location_string;
+    const parts = (feat.location || []).map(loc => `${loc.start || '?'}..${loc.end || '?'}`);
+    return parts.length > 1 ? `join(${parts.join(',')})` : parts.join('');
+}
+
+// Options passed to DataTables ("responsive" comes from the Responsive
+// extension, which the React wrapper's option type does not know about).
+const TABLE_OPTIONS = {
+    pageLength: 10,
+    responsive: true,
+    deferRender: true,
+    language: { search: 'Quick Search Table:' },
+};
 
 interface TableRow {
     id: number;
@@ -32,12 +54,19 @@ interface TableRow {
 }
 
 export default function FeatureTable({ features, fileId, locusName }: Props) {
+    const notify = useNotify();
     const [filteredFeatures, setFilteredFeatures] = useState<Feature[]>(features);
     const [selectedId, setSelectedId] = useState<number | null>(null);
     const [selectedFeatureIds, setSelectedFeatureIds] = useState<number[]>([]);
-    const [downloadFormat, setDownloadFormat] = useState<'zip' | 'targz' | 'fasta'>('zip');
+    const [downloadFormat, setDownloadFormat] = useState<'zip' | 'targz' | 'fasta'>('fasta');
+    // "protein" downloads the /translation of the selected CDS features instead of nucleotides.
+    const [sequenceType, setSequenceType] = useState<'nucleotide' | 'protein'>('nucleotide');
     const [downloadLoading, setDownloadLoading] = useState(false);
-    const [downloadError, setDownloadError] = useState<string | null>(null);
+
+    // Position of each feature in the record (what the backend's
+    // feature_index refers to), and the selection as a Set for fast lookups.
+    const indexOfFeature = useMemo(() => new Map(features.map((f, i) => [f, i])), [features]);
+    const selectedSet = useMemo(() => new Set(selectedFeatureIds), [selectedFeatureIds]);
 
     // No reset-on-new-file effect needed: the parent gives this component a
     // `key` per loaded file, so a new upload remounts it with fresh state
@@ -47,28 +76,24 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
         // DataTables manipulates DOM outside React; keep checkbox visuals in sync with state.
         document.querySelectorAll<HTMLInputElement>('.dt-select-feature').forEach((checkbox) => {
             const id = parseInt(checkbox.getAttribute('data-id') || '-1', 10);
-            checkbox.checked = id >= 0 && selectedFeatureIds.includes(id);
+            checkbox.checked = id >= 0 && selectedSet.has(id);
         });
-    }, [selectedFeatureIds, filteredFeatures]);
+    }, [selectedSet, filteredFeatures]);
 
     // Format the data for DataTables
     const tableData: TableRow[] = useMemo(() => {
         return filteredFeatures.map((feat) => {
-            const locStrs = (feat.location || []).map(loc => `${loc.start || '?'}..${loc.end || '?'}`);
-            let locStr = locStrs.join(', ');
-            if (feat.location && feat.location.length > 1) locStr = `join(${locStr})`;
-
             const strandKind = getStrandKind(feat);
             const strandSymbol = `(${STRAND_SYMBOL[strandKind]})`;
             const translation = (feat.qualifiers || []).find(q => q.key === "translation")?.value;
             const otherQuals = (feat.qualifiers || []).filter(q => q.key !== "translation");
 
-            const originalIndex = features.indexOf(feat);
+            const originalIndex = indexOfFeature.get(feat) ?? -1;
 
             return {
                 id: originalIndex,
                 key: feat.key,
-                locStr: locStr,
+                locStr: locationLabel(feat),
                 strandSymbol: strandSymbol,
                 strandKind: strandKind,
                 preview: translation ? "Contains Translation" : otherQuals.slice(0, 2).map(q => q.key).join(", ") + "...",
@@ -76,7 +101,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                 isActive: selectedId === originalIndex
             };
         });
-    }, [filteredFeatures, features, selectedId]);
+    }, [filteredFeatures, indexOfFeature, selectedId]);
 
     // DataTables Columns
     const columns = useMemo(() => [
@@ -87,12 +112,12 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             orderable: false,
             searchable: false,
             render: function (data: number) {
-                const checked = selectedFeatureIds.includes(data) ? 'checked' : '';
+                const checked = selectedSet.has(data) ? 'checked' : '';
                 return `<input type="checkbox" class="dt-select-feature h-4 w-4 accent-blue-600 cursor-pointer" data-id="${data}" ${checked} />`;
             }
         },
-        { data: 'key', title: 'Key', className: 'font-bold' },
-        { data: 'locStr', title: 'Location', className: 'font-mono text-pink-600 text-sm' },
+        { data: 'key', title: 'Key', className: 'font-bold', render: asText },
+        { data: 'locStr', title: 'Location', className: 'font-mono text-pink-600 text-sm break-all', render: asText },
         {
             data: 'strandSymbol',
             title: 'Strand',
@@ -102,7 +127,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                 return `<span class="${color} text-white px-2 py-1 rounded text-xs font-bold inline-flex items-center gap-1.5">${data}</span>`;
             }
         },
-        { data: 'preview', title: 'Details', className: 'text-gray-500 text-sm truncate max-w-xs' },
+        { data: 'preview', title: 'Details', className: 'text-gray-500 text-sm truncate max-w-xs', render: asText },
         {
             data: 'id',
             title: 'Action',
@@ -118,10 +143,10 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                     ? "dt-view-btn bg-blue-600 text-white px-3 py-1 rounded font-medium border border-blue-600 shadow-sm"
                     : "dt-view-btn text-blue-600 hover:bg-blue-50 px-3 py-1 rounded font-medium border border-blue-200";
                 
-                return `<button class="${btnClass}" style="${style}" data-id="${data}">${active ? 'View Details' : 'View Details'}</button>`;
+                return `<button class="${btnClass}" style="${style}" data-id="${data}">View Details</button>`;
             }
         }
-    ], [selectedFeatureIds]); // removed selectedId from here as it's now tracked via tableData change
+    ], [selectedSet]); // selectedId is tracked through tableData (row.isActive)
 
     const handleFiltersChange = useCallback((nextFiltered: Feature[]) => {
         setFilteredFeatures(nextFiltered);
@@ -137,7 +162,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
         if (selectCheckbox) {
             const id = parseInt(selectCheckbox.getAttribute('data-id') || '-1', 10);
             if (id >= 0) {
-                const alreadySelected = selectedFeatureIds.includes(id);
+                const alreadySelected = selectedSet.has(id);
                 setSelectedFeatureIds(
                     alreadySelected
                         ? selectedFeatureIds.filter(item => item !== id)
@@ -157,7 +182,6 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
         if (selectedFeatureIds.length === 0 || downloadLoading) return;
 
         setDownloadLoading(true);
-        setDownloadError(null);
 
         try {
             const res = await fetch(`${API_BASE}/api/extract-multiple`, {
@@ -168,13 +192,13 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                     feature_indices: selectedFeatureIds,
                     archive_format: downloadFormat,
                     locus_name: locusName,
+                    sequence_type: sequenceType,
                 })
             });
 
             if (!res.ok) {
                 const errorData = await res.json().catch(() => ({}));
-                const detail = typeof errorData.detail === 'string' ? errorData.detail : 'Failed to generate archive.';
-                setDownloadError(detail);
+                notify(typeof errorData.detail === 'string' ? errorData.detail : 'Failed to generate archive.');
                 return;
             }
 
@@ -182,8 +206,21 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             const disposition = res.headers.get('Content-Disposition') || '';
             const filenameMatch = disposition.match(/filename="?([^"]+)"?/);
             const extensionByFormat = { zip: 'zip', targz: 'tar.gz', fasta: 'fasta' } as const;
-            const fallbackName = `${locusName || 'record'}_features.${extensionByFormat[downloadFormat]}`;
+            const kind = sequenceType === 'protein' ? 'proteins' : 'features';
+            const fallbackName = `${locusName || 'record'}_${kind}.${extensionByFormat[downloadFormat]}`;
             const fileName = filenameMatch?.[1] || fallbackName;
+
+            // Features whose sequence could not be produced (e.g. no
+            // /translation for a protein download) are left out by the backend.
+            const skipped = (res.headers.get('X-Skipped-Features') || '').split(',').filter(Boolean);
+            if (skipped.length > 0) {
+                notify(
+                    sequenceType === 'protein'
+                        ? `${skipped.length} selected feature(s) without a protein translation were skipped.`
+                        : `${skipped.length} selected feature(s) without an extractable sequence were skipped.`,
+                    'warning',
+                );
+            }
 
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -193,7 +230,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             window.URL.revokeObjectURL(url);
         } catch (err: unknown) {
             console.error(err);
-            setDownloadError(err instanceof Error ? err.message : 'An unexpected error occurred while downloading.');
+            notify(err instanceof Error ? err.message : 'An unexpected error occurred while downloading.');
         } finally {
             setDownloadLoading(false);
         }
@@ -201,7 +238,6 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
 
     const handleClearSelection = () => {
         setSelectedFeatureIds([]);
-        setDownloadError(null);
 
         // Reset rendered DataTables checkboxes immediately.
         document.querySelectorAll<HTMLInputElement>('.dt-select-feature').forEach((checkbox) => {
@@ -214,11 +250,10 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
     // list. Acts as a toggle: if everything filtered is already selected,
     // it clears the selection instead.
     const filteredIds = tableData.map(row => row.id);
-    const allFilteredSelected = filteredIds.length > 0 && filteredIds.every(id => selectedFeatureIds.includes(id));
+    const allFilteredSelected = filteredIds.length > 0 && filteredIds.every(id => selectedSet.has(id));
 
     const handleToggleSelectAll = () => {
         setSelectedFeatureIds(allFilteredSelected ? [] : filteredIds);
-        setDownloadError(null);
     };
 
     const selectedFeatureData = selectedId !== null ? tableData.find(row => row.id === selectedId) : null;
@@ -230,7 +265,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
     return (
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
             <div className="bg-gray-800 text-white p-4 text-lg font-bold flex justify-between items-center">
-                <span>📊 Features Table</span>
+                <span>Features Table</span>
                 <span className="text-sm font-normal bg-gray-700 px-3 py-1 rounded-full">
                     {filteredFeatures.length} / {features.length} shown
                 </span>
@@ -245,12 +280,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                     data={tableData}
                     columns={columns}
                     className="display w-full text-left"
-                    options={{
-                        pageLength: 10,
-                        responsive: true,
-                        deferRender: true,
-                        language: { search: "Quick Search Table:" }
-                    }}
+                    options={TABLE_OPTIONS}
                 />
             </div>
 
@@ -260,9 +290,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                     feature={selectedFeatureData.rawFeature}
                     featureIndex={selectedFeatureData.id}
                     locStr={selectedFeatureData.locStr}
-                    strandSymbol={selectedFeatureData.strandSymbol}
                     fileId={fileId}
-                    locusName={locusName}
                     onClose={() => setSelectedId(null)}
                 />
             )}
@@ -285,9 +313,18 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                         onChange={(e) => setDownloadFormat(e.target.value as 'zip' | 'targz' | 'fasta')}
                         className="border rounded px-3 py-2 text-sm bg-white"
                     >
+                        <option value="fasta">FASTA</option>
                         <option value="zip">ZIP</option>
                         <option value="targz">Tar.gz</option>
-                        <option value="fasta">Combined FASTA</option>
+                    </select>
+                    <select
+                        value={sequenceType}
+                        onChange={(e) => setSequenceType(e.target.value as 'nucleotide' | 'protein')}
+                        title="Which sequence to download for each selected feature"
+                        className="border rounded px-3 py-2 text-sm bg-white"
+                    >
+                        <option value="nucleotide">Nucleotide</option>
+                        <option value="protein">Protein (CDS translation)</option>
                     </select>
                     <button
                         onClick={handleDownloadSelected}
@@ -304,11 +341,6 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                         Clear Selection
                     </button>
                 </div>
-                {downloadError && (
-                    <div className="mt-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2">
-                        {downloadError}
-                    </div>
-                )}
             </div>
         </div>
     );

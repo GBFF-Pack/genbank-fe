@@ -1,23 +1,26 @@
 import { useState } from 'react';
 import { API_BASE } from '../../utils/api';
 import { Download, Eye, EyeOff } from 'lucide-react';
+import { useNotify } from '../ui/notifications';
 
 interface Props {
-    featureKey: string;
+    // Whether the feature has a /translation, i.e. a protein sequence to download.
+    hasTranslation?: boolean;
     featureIndex: number;
     fileId: string;
-    locusName: string;
-    locStr: string;
-    strandSymbol: string;
 }
 
 interface ExtractResult {
     sequence: string;
+    header: string;
     fasta_content: string;
     file_name: string;
 }
 
-export default function Extractor({ featureKey, featureIndex, fileId, locusName, locStr, strandSymbol }: Props) {
+type SequenceType = 'nucleotide' | 'protein';
+
+export default function Extractor({ hasTranslation = false, featureIndex, fileId }: Props) {
+    const notify = useNotify();
     const [extractedSeq, setExtractedSeq] = useState<string | null>(null);
     const [fastaContent, setFastaContent] = useState<string | null>(null);
     const [fileName, setFileName] = useState<string | null>(null);
@@ -26,8 +29,7 @@ export default function Extractor({ featureKey, featureIndex, fileId, locusName,
     // result - toggling back on again doesn't need to hit the API a second time.
     const [sequenceVisible, setSequenceVisible] = useState(false);
     // Tracks which action is in flight so only the clicked button shows a loading state.
-    const [loading, setLoading] = useState<'download' | 'show' | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    const [loading, setLoading] = useState<'download' | 'show' | 'protein' | null>(null);
 
     const downloadFasta = (content: string, name: string) => {
         const blob = new Blob([content], { type: 'text/plain' });
@@ -39,16 +41,17 @@ export default function Extractor({ featureKey, featureIndex, fileId, locusName,
         window.URL.revokeObjectURL(url);
     };
 
-    const fetchSequence = async (): Promise<ExtractResult> => {
-        const headerName = `${locusName}_${featureKey}_${locStr}_${strandSymbol}`;
-
+    // Requests one feature's FASTA from the backend, which builds the
+    // NCBI-style definition line (>lcl|ACCESSION.VERSION_cds_PROTEIN_ID_1
+    // [gene=...] [location=...] ...) followed by the sequence on one line.
+    const requestFasta = async (sequenceType: SequenceType): Promise<ExtractResult> => {
         const res = await fetch(`${API_BASE}/api/extract`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 file_id: fileId,
                 feature_index: featureIndex,
-                header_name: headerName
+                sequence_type: sequenceType,
             })
         });
 
@@ -57,23 +60,40 @@ export default function Extractor({ featureKey, featureIndex, fileId, locusName,
             throw new Error(errData.detail || "Extraction failed");
         }
 
-        const result: ExtractResult = await res.json();
+        return res.json();
+    };
+
+    const fetchSequence = async (): Promise<ExtractResult> => {
+        const result = await requestFasta('nucleotide');
         setExtractedSeq(result.sequence);
         setFastaContent(result.fasta_content);
         setFileName(result.file_name);
         return result;
     };
 
-    const handleExtractAndDownload = async () => {
-        setLoading('download');
-        setError(null);
+    const handleDownloadProtein = async () => {
+        setLoading('protein');
         try {
-            const result = await fetchSequence();
-            setSequenceVisible(true);
+            const result = await requestFasta('protein');
             downloadFasta(result.fasta_content, result.file_name);
         } catch (err: unknown) {
             console.error(err);
-            setError(err instanceof Error ? err.message : 'An unexpected error occurred.');
+            notify(err instanceof Error ? err.message : 'An unexpected error occurred.');
+        } finally {
+            setLoading(null);
+        }
+    };
+
+    const handleExtractAndDownload = async () => {
+        setLoading('download');
+        try {
+            // Only downloads: the sequence panel stays as it is (the fetched
+            // result is kept, so "Show Sequence" afterwards needs no new request).
+            const result = await fetchSequence();
+            downloadFasta(result.fasta_content, result.file_name);
+        } catch (err: unknown) {
+            console.error(err);
+            notify(err instanceof Error ? err.message : 'An unexpected error occurred.');
         } finally {
             setLoading(null);
         }
@@ -94,13 +114,12 @@ export default function Extractor({ featureKey, featureIndex, fileId, locusName,
         }
 
         setLoading('show');
-        setError(null);
         try {
             await fetchSequence();
             setSequenceVisible(true);
         } catch (err: unknown) {
             console.error(err);
-            setError(err instanceof Error ? err.message : 'An unexpected error occurred.');
+            notify(err instanceof Error ? err.message : 'An unexpected error occurred.');
         } finally {
             setLoading(null);
         }
@@ -130,9 +149,23 @@ export default function Extractor({ featureKey, featureIndex, fileId, locusName,
                     <Download size={16} />
                     {loading === 'download' ? "Extracting..." : "Extract & Download FASTA"}
                 </button>
-            </div>
 
-            {error && <div className="mt-3 text-red-600 text-sm bg-red-50 p-2 rounded border border-red-200">{error}</div>}
+                {hasTranslation && (
+                    <button
+                        onClick={handleDownloadProtein}
+                        disabled={loading !== null}
+                        title="Amino-acid sequence from the /translation qualifier"
+                        className={`px-4 py-2 rounded flex items-center gap-2 font-medium transition-colors border ${
+                            loading !== null
+                                ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                                : 'bg-white text-green-700 border-green-300 hover:bg-green-50'
+                        }`}
+                    >
+                        <Download size={16} />
+                        {loading === 'protein' ? "Preparing..." : "Download Protein FASTA"}
+                    </button>
+                )}
+            </div>
 
             {extractedSeq && sequenceVisible && (
                 <div className="mt-4 bg-white p-4 rounded-lg font-mono text-sm break-all border border-gray-300 shadow-sm">
