@@ -2,6 +2,9 @@ export interface Location {
     start: number | string;
     end: number | string;
     strand_type?: string;
+    // Accession.version of another record, for location parts that point
+    // outside this record (e.g. "AL121804.2:41..610" inside a join).
+    remote?: string;
 }
 
 export interface Qualifier {
@@ -12,6 +15,9 @@ export interface Qualifier {
 export interface Feature {
     key: string;
     location: Location[];
+    // The location in GenBank syntax as the backend writes it, e.g.
+    // "complement(join(<1..10,20..>30))". Older backends do not send it.
+    location_string?: string;
     qualifiers: Qualifier[];
     strand_type?: string;
 }
