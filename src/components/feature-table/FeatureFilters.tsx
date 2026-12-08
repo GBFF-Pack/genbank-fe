@@ -49,7 +49,7 @@ export default function FeatureFilters({ features, onFiltersChange }: FeatureFil
     return (
         <div className="bg-white p-4 rounded-lg border border-gray-200 mb-4 shadow-sm">
             <h3 className="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
-                🔍 Feature Filters
+                Feature Filters
             </h3>
             
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
