@@ -19,8 +19,10 @@ The backend URL defaults to `http://localhost:8000` (see `src/utils/api.ts`).
 - A loading popup shows upload progress, then a spinner while the server parses.
 - Errors appear as popups in the top-right corner and stay until closed;
   parse errors show the line of the file with a marker under the problem.
-- Record header, then a feature table with filters, GenBank-syntax locations
+- Record header, then a feature table with filters (keys, qualifiers, strands), GenBank-syntax locations
   (`complement(join(...))`, partial ends `<` `>`), per-feature details and
   FASTA downloads (single feature, or any number of selected features as
   ZIP / tar.gz / one FASTA file).
-- Everything taken from the file is shown as text, never as HTML.
+
+## License
+[MIT License](LICENSE.md).

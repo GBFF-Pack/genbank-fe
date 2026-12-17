@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { API_BASE } from '../../utils/api';
 import DataTable from 'datatables.net-react';
 import DT from 'datatables.net-dt';
@@ -33,14 +33,7 @@ function locationLabel(feat: Feature): string {
     return parts.length > 1 ? `join(${parts.join(',')})` : parts.join('');
 }
 
-// Options passed to DataTables ("responsive" comes from the Responsive
-// extension, which the React wrapper's option type does not know about).
-const TABLE_OPTIONS = {
-    pageLength: 10,
-    responsive: true,
-    deferRender: true,
-    language: { search: 'Quick Search Table:' },
-};
+
 
 interface TableRow {
     id: number;
@@ -72,13 +65,29 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
     // `key` per loaded file, so a new upload remounts it with fresh state
     // (filters, open details card and selection all start over).
 
-    useEffect(() => {
-        // DataTables manipulates DOM outside React; keep checkbox visuals in sync with state.
+    // DataTables renders rows outside React and only when a page is drawn,
+    // so the current selection is kept in a ref and the checkboxes are
+    // synced after every selection change and every draw (paging, sorting).
+    const selectedRef = useRef(selectedSet);
+    const syncCheckboxes = useCallback(() => {
         document.querySelectorAll<HTMLInputElement>('.dt-select-feature').forEach((checkbox) => {
             const id = parseInt(checkbox.getAttribute('data-id') || '-1', 10);
-            checkbox.checked = id >= 0 && selectedSet.has(id);
+            checkbox.checked = id >= 0 && selectedRef.current.has(id);
         });
-    }, [selectedSet, filteredFeatures]);
+    }, []);
+
+    useEffect(() => {
+        selectedRef.current = selectedSet;
+        syncCheckboxes();
+    }, [selectedSet, filteredFeatures, syncCheckboxes]);
+
+    const tableOptions = useMemo(() => ({
+        pageLength: 10,
+        responsive: true,
+        deferRender: true,
+        searching: false,
+        drawCallback: syncCheckboxes,
+    }), [syncCheckboxes]);
 
     // Format the data for DataTables
     const tableData: TableRow[] = useMemo(() => {
@@ -112,7 +121,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             orderable: false,
             searchable: false,
             render: function (data: number) {
-                const checked = selectedSet.has(data) ? 'checked' : '';
+                const checked = selectedRef.current.has(data) ? 'checked' : '';
                 return `<input type="checkbox" class="dt-select-feature h-4 w-4 accent-blue-600 cursor-pointer" data-id="${data}" ${checked} />`;
             }
         },
@@ -136,17 +145,17 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
             render: function (data: number, _type: unknown, row: TableRow) {
                 const active = row.isActive;
                 // Use style attribute to ensure background and color are applied regardless of DataTable overrides
-                const style = active 
-                    ? "background-color: #2563eb !important; color: white !important;" 
+                const style = active
+                    ? "background-color: #2563eb !important; color: white !important;"
                     : "";
-                const btnClass = active 
+                const btnClass = active
                     ? "dt-view-btn bg-blue-600 text-white px-3 py-1 rounded font-medium border border-blue-600 shadow-sm"
                     : "dt-view-btn text-blue-600 hover:bg-blue-50 px-3 py-1 rounded font-medium border border-blue-200";
-                
+
                 return `<button class="${btnClass}" style="${style}" data-id="${data}">View Details</button>`;
             }
         }
-    ], [selectedSet]); // selectedId is tracked through tableData (row.isActive)
+    ], []); // selectedId is tracked through tableData (row.isActive)
 
     const handleFiltersChange = useCallback((nextFiltered: Feature[]) => {
         setFilteredFeatures(nextFiltered);
@@ -280,7 +289,7 @@ export default function FeatureTable({ features, fileId, locusName }: Props) {
                     data={tableData}
                     columns={columns}
                     className="display w-full text-left"
-                    options={TABLE_OPTIONS}
+                    options={tableOptions}
                 />
             </div>
 
